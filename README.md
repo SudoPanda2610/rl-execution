@@ -1,3 +1,5 @@
+![RL Execution banner](assets/banner.svg)
+
 # RL execution on historical market data
 
 A small Double DQN learns how quickly to complete a fixed buy or sell order.
