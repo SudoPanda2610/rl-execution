@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
+import torch
 from execution import Config, ExecutionEnv, evaluate, train
 from market_data import ROOT, days, load
 
@@ -58,6 +59,66 @@ class ExecutionTests(unittest.TestCase):
         env.trade(1e6)
         self.assertEqual(env.remaining, 0)
         self.assertAlmostEqual(env.trades[0]["quantity"], 100)
+
+    def test_config_rejects_nonfinite_values(self):
+        for quantity in (float("nan"), float("inf"), -float("inf"), 0, -1):
+            with self.subTest(quantity=quantity), self.assertRaises(ValueError):
+                Config(quantity=quantity)
+        for field in ("half_spread_bps", "impact_bps", "risk_bps"):
+            for value in (float("nan"), float("inf"), -float("inf"), -1):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    Config(**{field: value})
+
+    def test_tiny_order_normalized_accounting(self):
+        for side in (-1, 1):
+            for equal_participation in (False, True):
+                with self.subTest(side=side, equal_participation=equal_participation):
+                    bars = flat_bars()
+                    tiny_bars = bars.copy()
+                    costs = {} if equal_participation else dict(
+                        half_spread_bps=0, impact_bps=0, risk_bps=0)
+                    if equal_participation:
+                        tiny_bars["volume"] *= 1e-9 / 100
+                    ordinary = ExecutionEnv(bars, Config(**costs), side)
+                    tiny = ExecutionEnv(tiny_bars, Config(quantity=1e-9, **costs), side)
+                    self.assertFalse(tiny.done)
+                    np.testing.assert_allclose(tiny.state(), ordinary.state(), atol=1e-7)
+                    for hour in range(24):
+                        normal_state, normal_reward, normal_done = ordinary.step(2)
+                        tiny_state, tiny_reward, tiny_done = tiny.step(2)
+                        np.testing.assert_allclose(tiny_state, normal_state, atol=1e-7)
+                        self.assertTrue(np.isfinite(tiny_reward))
+                        self.assertAlmostEqual(tiny_reward, normal_reward)
+                        self.assertEqual(tiny_done, normal_done)
+                        self.assertEqual(tiny_done, hour == 23)
+                    self.assertEqual(tiny.remaining, 0)
+                    self.assertTrue(all(t["quantity"] > 0 for t in tiny.trades))
+                    self.assertAlmostEqual(sum(t["quantity"] for t in tiny.trades) / 1e-9, 1)
+                    self.assertAlmostEqual(tiny.shortfall, ordinary.shortfall)
+                    self.assertAlmostEqual(tiny.risk, ordinary.risk)
+
+    def test_tiny_order_evaluation(self):
+        class FixedAction(torch.nn.Module):
+            def forward(self, state):
+                return state.new_tensor([0., 0., 1., 0., 0.])
+
+        results, trades = evaluate(FixedAction(), [flat_bars()], [flat_bars()],
+                                   Config(quantity=1e-9))
+        self.assertEqual({(r["policy"], r["side"]) for r in results},
+                         {(policy, side) for policy in ("TWAP", "liquidity", "DQN")
+                          for side in (-1, 1)})
+        self.assertEqual(len(results), 6)
+        for result in results:
+            with self.subTest(policy=result["policy"], side=result["side"]):
+                fills = [t for t in trades if t["policy"] == result["policy"]
+                         and t["side"] == result["side"]]
+                self.assertEqual(len(fills), 24)
+                self.assertTrue(all(t["quantity"] > 0 for t in fills))
+                self.assertAlmostEqual(result["filled"] / 1e-9, 1)
+                self.assertAlmostEqual(sum(t["quantity"] for t in fills) / 1e-9, 1)
+                for field in ("shortfall_bps", "risk_bps", "objective_bps", "max_participation"):
+                    self.assertTrue(np.isfinite(result[field]))
+                self.assertGreater(result["max_participation"], 0)
 
     @unittest.skipUnless((ROOT / "data/BTCUSDT-1h-2024-01.zip").exists(), "Run market_data.py for real data")
     def test_real_data_training_and_replay(self):

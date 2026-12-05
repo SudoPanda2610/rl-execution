@@ -31,7 +31,12 @@ An episode lasts at most 24 hours. The observation includes time left, inventory
 left, price movement since arrival, the last return, recent volatility, lagged
 relative volume, and hour of day. All market features use completed prior bars.
 An action requests 0, 0.5, 1, 2, or 4 times the original TWAP slice. Sizes are capped
-at remaining inventory; the last bar completes any remainder.
+at remaining inventory; the last bar completes any remainder. Orders accept any
+finite positive quantity, including quantities below `1e-8` BTC; there is no minimum
+order threshold. Completion requires zero remaining inventory or the 24-hour
+horizon, not an absolute inventory tolerance. `Config` rejects nonfinite or
+nonpositive quantities and nonfinite or negative spread, impact, and risk
+coefficients at construction.
 
 Execution uses the next bar's actual volume-weighted traded price
 (`quote_volume / volume`). Modeled price concession is

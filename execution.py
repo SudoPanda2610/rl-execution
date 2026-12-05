@@ -17,6 +17,13 @@ class Config:
     risk_bps: float = 2.0
     horizon: int = 24
 
+    def __post_init__(self):
+        if not np.isfinite(self.quantity) or self.quantity <= 0:
+            raise ValueError("Quantity must be positive and finite")
+        costs = (self.half_spread_bps, self.impact_bps, self.risk_bps)
+        if any(not np.isfinite(cost) or cost < 0 for cost in costs):
+            raise ValueError("Costs must be nonnegative and finite")
+
 
 class ExecutionEnv:
     # Actions are multiples of the initial TWAP slice.
@@ -26,10 +33,8 @@ class ExecutionEnv:
     def __init__(self, bars, config=Config(), side=1):
         if side not in (-1, 1):
             raise ValueError("side must be +1 (buy) or -1 (sell)")
-        if config.quantity <= 0 or config.horizon != 24:
-            raise ValueError("Use positive quantity and the 24-hour horizon")
-        if min(config.half_spread_bps, config.impact_bps, config.risk_bps) < 0:
-            raise ValueError("Costs must be nonnegative")
+        if config.horizon != 24:
+            raise ValueError("Use the 24-hour horizon")
         if len(bars) != 48:
             raise ValueError("Need 24 history bars and 24 execution bars")
         self.bars, self.config, self.side = bars, config, side
@@ -39,7 +44,7 @@ class ExecutionEnv:
 
     @property
     def done(self):
-        return self.t == self.config.horizon or self.remaining < 1e-8
+        return self.t == self.config.horizon or self.remaining <= 0
 
     def state(self):
         if self.done:
